@@ -1,0 +1,7 @@
+{
+  "appId": "com.helldante.app",
+  "appName": "HellDante",
+  "webDir": "www",
+  "backgroundColor": "#000000",
+  "android": { "backgroundColor": "#000000" }
+}

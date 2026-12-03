@@ -1,70 +1,34 @@
-<div align="center">
+# HellDante 2.0
 
-<img src="logo.svg" width="96" alt="HellDante logo">
+Native Android music player: Kotlin, Jetpack Compose, Media3 (ExoPlayer). Offline, no accounts, no network permission.
 
-# HellDante
+## Build the APK (GitHub Actions)
 
-**Your music, offline.**
+1. Push this folder to a GitHub repo (branch `main`).
+2. Open **Actions → Build APK → Run workflow**. The APK appears under **Artifacts** as `HellDante-v2-apk`.
+3. Install it on your phone (allow "install unknown apps").
 
-A fast, minimal offline music player for Android and the web. No accounts, no ads, no internet needed.
+No Gradle wrapper is committed; the workflow installs Gradle 8.10.2 itself. In Android Studio, open the folder and let it sync.
 
-</div>
+### Keep your data across updates (do this once)
 
----
+Without a fixed signing key every CI build is signed differently, and Android will refuse to update over the previous install. Create a key once:
 
-## Introduction
+```
+keytool -genkeypair -v -keystore helldante.jks -alias helldante -keyalg RSA -keysize 2048 -validity 36500
+base64 -w0 helldante.jks   # copy the output
+```
 
-HellDante plays the music already on your device. Pick your library once and it's yours: browse by artist, album, genre or folder, build playlists, and see how much you've listened. Everything stays on your phone.
+Add these repository secrets (Settings → Secrets and variables → Actions):
+`KEYSTORE_BASE64` (the base64 output), `KEYSTORE_PASSWORD`, `KEY_ALIAS` (`helldante`), `KEY_PASSWORD`.
+Keep `helldante.jks` somewhere safe; losing it means you can't update the app.
 
-It runs as an installable web app (PWA) and as a native Android app (APK), both from the same code.
+## Moving from v1
 
-## Features
+v1 was a web app, so v2 is a new install with its own storage. In v1 export a backup; in v2 go to Settings → Backup → Import. Favorites, playlists and play counts are matched by file path, then by file name.
 
-### Library
-- Scans your device's music automatically on Android
-- Reads titles, artists, albums, genres and cover art
-- Skips clips shorter than 30 seconds (voice notes, sound effects)
-- Browse by **Home, Artists, Albums, Playlists, Folders** and **Genres**
-- Instant search across songs, artists and albums
+## Layout
 
-### Playback
-- Play, pause, next, previous and seek
-- Shuffle and repeat (off / all / one)
-- Background and screen-off playback on Android
-- Notification controls for previous, play/pause and next
-- Queue built from whatever list you're playing
-
-### Personal
-- Favorites and custom playlists
-- Listening time and play counts
-- Home screen with your top artists, top songs and recently added music
-- Backup and restore your playlists, favorites, play counts and settings
-
-### Look and feel
-- Three now-playing styles: **Album cover**, **Vinyl** and live **Spectrum**
-- Six accent colors: Lime, Lilac, Coral, Sky, Mint and Sun
-- Reorder or hide tabs to suit you
-- Smooth animations, touch feedback and light haptics on Android
-- Dark design built for OLED screens
-
-### Offline and private
-- Works fully offline
-- No sign-up, no tracking, no analytics
-- Your library, playlists and stats never leave your device
-
-## Platforms
-
-| Platform | Status |
-|---|---|
-| Android (APK) | Native library scan, background playback, notification controls |
-| Web / PWA | Install from the browser; pick your music folder |
-
-## Download
-
-Get the latest APK from the **Releases** page.
-
-> Android may ask you to allow installs from unknown sources the first time.
-
-## Credits
-
-Made by **Robera Worku**.
+- `data/` MediaStore scanner, tag reader + cache, artwork loader, settings, user data, sorting, haptics
+- `player/` Media3 service and a state-backed controller
+- `ui/` theme system, components, screens, sheets, now playing

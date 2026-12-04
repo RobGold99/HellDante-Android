@@ -13,6 +13,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+/** One finished listening session of one song. `listened` is wall-clock time the song was actually playing. */
+class PlayEvent(val t: Long, val key: String, val listened: Long, val dur: Long, val done: Boolean) {
+    /** Counts as a play: heard at least 30 s, or half of a short track. */
+    val counted: Boolean get() = listened >= minOf(30_000L, dur / 2L)
+    /** Left early: not a play and not played to the end. */
+    val skipped: Boolean get() = !counted && !done
+}
+
 /** Favorites, playlists, play history and saved queue. Keyed by file path, so it survives MediaStore re-indexing. */
 class UserStore(private val file: File, private val scope: CoroutineScope) {
     var favs by mutableStateOf<List<String>>(emptyList()); private set
@@ -23,6 +31,10 @@ class UserStore(private val file: File, private val scope: CoroutineScope) {
     var seconds by mutableLongStateOf(0L)
     var queue: SavedQueue? = null
 
+    /** Newest last. Kept to the most recent [MAX_EVENTS] sessions; persisted as lines in history.log. */
+    var events by mutableStateOf<List<PlayEvent>>(emptyList()); private set
+    private val logFile = File(file.parentFile, "history.log")
+
     private var job: Job? = null
 
     fun touch() {
@@ -31,6 +43,41 @@ class UserStore(private val file: File, private val scope: CoroutineScope) {
     }
 
     fun flush() { try { write() } catch (_: Exception) {} }
+
+    fun log(e: PlayEvent) {
+        events = (events + e).takeLast(MAX_EVENTS)
+        scope.launch(Dispatchers.IO) {
+            try {
+                synchronized(logFile) { logFile.appendText("${e.t}|${e.listened}|${e.dur}|${if (e.done) 1 else 0}|${e.key}\n") }
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun clearEvents() {
+        events = emptyList()
+        scope.launch(Dispatchers.IO) { try { synchronized(logFile) { logFile.delete() } } catch (_: Exception) {} }
+    }
+
+    private fun parseEvent(line: String): PlayEvent? {
+        val p = line.split('|', limit = 5)
+        if (p.size < 5) return null
+        val t = p[0].toLongOrNull() ?: return null
+        val l = p[1].toLongOrNull() ?: return null
+        val d = p[2].toLongOrNull() ?: return null
+        return PlayEvent(t, p[4], l, d, p[3] == "1")
+    }
+
+    private fun loadEvents() {
+        try {
+            if (!logFile.exists()) return
+            val all = logFile.readLines().mapNotNull { parseEvent(it) }
+            events = all.takeLast(MAX_EVENTS)
+            if (all.size > MAX_EVENTS + 5000) {   // compact the file now and then
+                val keep = events
+                synchronized(logFile) { logFile.writeText(keep.joinToString("") { "${it.t}|${it.listened}|${it.dur}|${if (it.done) 1 else 0}|${it.key}\n" }) }
+            }
+        } catch (_: Exception) {}
+    }
 
     fun setFavs(l: List<String>) { favs = l; favSet = l.toSet(); touch() }
     fun toggleFav(key: String) = setFavs(if (key in favSet) favs - key else favs + key)
@@ -46,6 +93,9 @@ class UserStore(private val file: File, private val scope: CoroutineScope) {
         put("plays", JSONObject().also { o -> plays.forEach { (k, v) -> o.put(k, v) } })
         put("last", JSONObject().also { o -> lastPlayed.forEach { (k, v) -> o.put(k, v) } })
         put("sec", seconds)
+        put("hist", JSONArray().also { a ->
+            events.takeLast(5000).forEach { e -> a.put(JSONArray().put(e.t).put(e.listened).put(e.dur).put(if (e.done) 1 else 0).put(e.key)) }
+        })
         queue?.let { q ->
             put("queue", JSONObject().put("keys", JSONArray(q.keys)).put("index", q.index).put("pos", q.positionMs))
         }
@@ -65,12 +115,29 @@ class UserStore(private val file: File, private val scope: CoroutineScope) {
         o.optJSONObject("last")?.let { lo -> lo.keys().forEach { k -> l[k] = lo.optLong(k) } }
         lastPlayed = l
         seconds = maxOf(seconds, o.optLong("sec"))
+        o.optJSONArray("hist")?.let { a ->
+            val seen = events.mapTo(HashSet()) { "${it.t}|${it.key}" }
+            val add = ArrayList<PlayEvent>()
+            for (i in 0 until a.length()) {
+                val r = a.optJSONArray(i) ?: continue
+                val e = PlayEvent(r.optLong(0), r.optString(4), r.optLong(1), r.optLong(2), r.optInt(3) == 1)
+                if (seen.add("${e.t}|${e.key}")) add.add(e)
+            }
+            if (add.isNotEmpty()) {
+                events = (events + add).sortedBy { it.t }.takeLast(MAX_EVENTS)
+                val all = events
+                scope.launch(Dispatchers.IO) {
+                    try { synchronized(logFile) { logFile.writeText(all.joinToString("") { "${it.t}|${it.listened}|${it.dur}|${if (it.done) 1 else 0}|${it.key}\n" }) } } catch (_: Exception) {}
+                }
+            }
+        }
         o.optJSONObject("queue")?.let { q ->
             queue = SavedQueue(strList(q.optJSONArray("keys")), q.optInt("index"), q.optLong("pos"))
         }
     }
 
     fun load() {
+        loadEvents()
         if (!file.exists()) return
         try {
             fromJson(JSONObject(file.readText()))
@@ -84,4 +151,6 @@ class UserStore(private val file: File, private val scope: CoroutineScope) {
         tmp.writeText(toJson().toString())
         if (!tmp.renameTo(file)) { file.writeText(tmp.readText()); tmp.delete() }
     }
+
+    companion object { const val MAX_EVENTS = 20_000 }
 }

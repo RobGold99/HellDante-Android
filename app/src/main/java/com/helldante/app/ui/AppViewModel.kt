@@ -27,7 +27,10 @@ import java.util.concurrent.Executors
 
 enum class Dest { Home, Library, Search, Settings }
 
-sealed interface Route { data class Detail(val kind: Kind, val key: String) : Route }
+sealed interface Route {
+    data class Detail(val kind: Kind, val key: String) : Route
+    data object Stats : Route
+}
 
 sealed interface Sheet {
     data class SongMenu(val song: Song, val playlist: String? = null) : Sheet
@@ -69,6 +72,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var scrollTop by mutableIntStateOf(0)
     var query by mutableStateOf("")
     val sortCache = HashMap<String, SortCache>()
+    var mixes by mutableStateOf<List<Mix>>(emptyList()); private set
+    private var mixJob: Job? = null
+    private var sessionsSinceMix = 0
 
     val player = PlayerController(ctx, viewModelScope) { byKey[it] }
     private var scanJob: Job? = null
@@ -86,6 +92,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         player.onMessage = { toast(it) }
         player.onListenSeconds = { user.seconds += 5; user.touch() }
         player.onSnapshot = { user.queue = it; user.touch() }
+        player.onSession = { e ->
+            user.log(e)
+            sessionsSinceMix++
+            if (sessionsSinceMix >= 8) refreshMixes()
+        }
         player.onConnected = { tryRestore() }
         viewModelScope.launch {
             withContext(Dispatchers.IO) { user.load(); tagCache.load() }
@@ -147,7 +158,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         songs = list
         lib = l
         sortCache["songs"] = SortCache(list, settings.sortOf("songs"), null, sorted)
+        refreshMixes()
     }
+
+    /** Rebuilds the generated mixes off the main thread. Debounced, because tag enrichment publishes many times. */
+    fun refreshMixes(now: Boolean = false) {
+        mixJob?.cancel()
+        mixJob = viewModelScope.launch {
+            if (!now) delay(1500)
+            val list = songs
+            val plays = user.plays; val last = user.lastPlayed; val favs = user.favSet
+            val ev = user.events; val split = settings.splitArtists
+            sessionsSinceMix = 0
+            mixes = withContext(Dispatchers.Default) { Smart.mixes(list, plays, last, favs, ev, split, System.currentTimeMillis()) }
+        }
+    }
+
+    fun startSongMix(seed: Song) {
+        viewModelScope.launch {
+            val list = songs; val plays = user.plays; val favs = user.favSet; val ev = user.events; val split = settings.splitArtists
+            val mix = withContext(Dispatchers.Default) { Smart.songMix(seed, list, plays, favs, ev, split, System.currentTimeMillis()) }
+            player.play(mix, 0, false)
+            toast("Mix started from \"${seed.title}\"")
+        }
+    }
+
+    fun openStats() { stack.add(Route.Stats) }
 
     private suspend fun enrichTags(list: List<Song>) {
         val todo = list.filter { tagCache.needs(it) }
@@ -255,7 +291,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     user.plays.entries.sortedByDescending { it.value }.take(100).mapNotNull { byKey[it.key] }, true)
                 "#new" -> mk("Recently added", "Newest files first",
                     songs.sortedByDescending { it.addedSec }.take(100), true)
-                else -> user.playlists[key]?.let { keys -> mk(key, "Playlist", keys.mapNotNull { byKey[it] }) }
+                "#untagged" -> mk("Needs tags", "Missing artist or album", songs.filter { it.untagged }, true)
+                else -> if (key.startsWith("#mix:")) mixes.firstOrNull { "#" + it.id == key }?.let { m -> mk(m.title, m.subtitle, m.songs, true) }
+                else user.playlists[key]?.let { keys -> mk(key, "Playlist", keys.mapNotNull { byKey[it] }) }
             }
         }
     }

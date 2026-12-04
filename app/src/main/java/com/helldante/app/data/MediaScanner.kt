@@ -63,15 +63,15 @@ object MediaScanner {
                 if (excluded.any { folder == it || folder.startsWith("$it/") }) continue
                 var title = c.str(iTitle).trim()
                 var artist = c.str(iArtist).trim()
-                val base = name.substringBeforeLast('.')
+                val base = TagFix.clean(name.substringBeforeLast('.')).ifBlank { name.substringBeforeLast('.') }
                 if (title.isEmpty() || title == "<unknown>") title = base
                 if ((artist.isEmpty() || artist == "<unknown>")) {
                     val parts = base.split(" - ", limit = 2)
                     if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) { artist = parts[0].trim(); title = parts[1].trim() }
-                    else artist = "Unknown artist"
+                    else artist = UNKNOWN_ARTIST
                 }
                 var album = c.str(iAlbum).trim()
-                if (album.isEmpty() || album == "<unknown>") album = "Unknown album"
+                if (album.isEmpty() || album == "<unknown>") album = UNKNOWN_ALBUM
                 val rawTrack = c.lng(iTrack).toInt()
                 val aa = c.str(iAA).trim().let { if (it == "<unknown>") "" else it }
                 out.add(Song(
@@ -89,9 +89,24 @@ object MediaScanner {
     }
 }
 
+/** Cleans file names that are used as a fallback when a file has no usable tags. */
+object TagFix {
+    private val LEADING_NUM = Regex("^\\s*\\(?\\d{1,3}\\)?\\s*[-._)]\\s*")
+    private val JUNK = Regex("\\s*[\\[(][^\\])]*(?:www\\.|\\.com|\\.net|\\.org|kbps|download)[^\\])]*[\\])]\\s*", RegexOption.IGNORE_CASE)
+    private val SPACES = Regex("\\s{2,}")
+
+    fun clean(base: String): String {
+        var s = base.replace('_', ' ').trim()
+        s = JUNK.replace(s, " ")
+        s = LEADING_NUM.replace(s, "")
+        return SPACES.replace(s, " ").trim()
+    }
+}
+
 data class Extra(
     val genre: String = "", val albumArtist: String = "", val composer: String = "",
     val year: Int = 0, val disc: Int = 0, val track: Int = 0,
+    val bitrate: Int = 0, val sampleRate: Int = 0, val bits: Int = 0,
 )
 
 object Tags {
@@ -102,6 +117,9 @@ object Tags {
         val r = MediaMetadataRetriever()
         return try {
             r.setDataSource(ctx, s.uri)
+            val sr = if (Build.VERSION.SDK_INT >= 31) r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: 0 else 0
+            val bits = if (Build.VERSION.SDK_INT >= 31) r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)?.toIntOrNull() ?: 0 else 0
+            val br = (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L) / 1000L
             Extra(
                 genre = cleanGenre(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)),
                 albumArtist = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.trim().orEmpty(),
@@ -109,6 +127,7 @@ object Tags {
                 year = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)?.take(4)?.toIntOrNull() ?: 0,
                 disc = num(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)),
                 track = num(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)),
+                bitrate = br.toInt(), sampleRate = sr, bits = bits,
             )
         } catch (e: Exception) { null } finally { try { r.release() } catch (_: Exception) {} }
     }
@@ -161,7 +180,8 @@ class TagCache(private val file: File) {
             val o = JSONObject(file.readText())
             o.keys().forEach { k ->
                 val a = o.getJSONArray(k)
-                map[k] = Entry(a.getLong(0), Extra(a.getString(1), a.getString(2), a.getString(3), a.getInt(4), a.getInt(5), a.getInt(6)))
+                if (a.length() < 10) return@forEach   // older cache format: re-read this file once
+                map[k] = Entry(a.getLong(0), Extra(a.getString(1), a.getString(2), a.getString(3), a.getInt(4), a.getInt(5), a.getInt(6), a.getInt(7), a.getInt(8), a.getInt(9)))
             }
         } catch (_: Exception) { map.clear() }
     }
@@ -170,7 +190,8 @@ class TagCache(private val file: File) {
         try {
             val o = JSONObject()
             map.forEach { (k, e) ->
-                o.put(k, JSONArray().put(e.mod).put(e.x.genre).put(e.x.albumArtist).put(e.x.composer).put(e.x.year).put(e.x.disc).put(e.x.track))
+                o.put(k, JSONArray().put(e.mod).put(e.x.genre).put(e.x.albumArtist).put(e.x.composer).put(e.x.year).put(e.x.disc).put(e.x.track)
+                    .put(e.x.bitrate).put(e.x.sampleRate).put(e.x.bits))
             }
             file.writeText(o.toString())
         } catch (_: Exception) {}
@@ -190,6 +211,9 @@ class TagCache(private val file: File) {
             year = if (s.year == 0) x.year else s.year,
             disc = if (s.disc == 0) x.disc else s.disc,
             track = if (s.track == 0) x.track else s.track,
+            bitrateKbps = if (s.bitrateKbps == 0) x.bitrate else s.bitrateKbps,
+            sampleRate = if (s.sampleRate == 0) x.sampleRate else s.sampleRate,
+            bitDepth = if (s.bitDepth == 0) x.bits else s.bitDepth,
         )
     }
 }

@@ -31,4 +31,11 @@ v1 was a web app, so v2 is a new install with its own storage. In v1 export a ba
 
 - `data/` MediaStore scanner, tag reader + cache, artwork loader, settings, user data, sorting, haptics
 - `player/` Media3 service and a state-backed controller
-- `ui/` theme system, components, screens, sheets, now playing
+- `data/Smart.kt` taste score, similarity, generated mixes, listening stats (all on-device)
+- `ui/` theme system, components, screens, sheets, now playing, stats
+
+## 2.1 notes
+
+- **Mixes** (Home → Made for you): Daily Mix, On repeat, Rediscover, time-of-day rotation, Fresh finds, top-genre and top-artist mixes. Seeded by the calendar day, so they stay put until tomorrow or until you refresh. Long-press a mix or open ⋮ → Save as playlist to keep one. Any song: ⋮ → Start song mix.
+- **Stats** (Home → chart icon): minutes, plays, new finds, skips, top artists/songs/genres, peak hour, weekday pattern, streak. Built from `history.log` in app storage (last 20,000 sessions). Included in Backup export.
+- **Tags**: format and quality tags (FLAC, hi-res, MP3 kbps) come from the file extension plus a background tag read. "Needs tags" under Library → Playlists lists songs with no artist or album. File names like `01 - Artist - Title [site.com]` are cleaned when the tags are empty.

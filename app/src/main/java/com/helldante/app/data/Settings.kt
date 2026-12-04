@@ -38,6 +38,8 @@ class Settings(ctx: Context) {
     var npStyle by SPString(sp, "np_style", "cover") // cover vinyl spectrum minimal poster
     var npColor by SPString(sp, "np_color", "album") // album | theme
     var timeRemaining by SPBool(sp, "time_remaining", false)
+    var waveSeek by SPBool(sp, "np_wave", false)
+    var formatTags by SPBool(sp, "fmt_tags", true)
 
     // Gestures
     var swipeMini by SPBool(sp, "g_mini", true)

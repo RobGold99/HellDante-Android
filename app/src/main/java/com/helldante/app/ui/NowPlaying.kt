@@ -43,7 +43,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.hypot
 import kotlin.math.max
 
-private fun tintBg(argb: Int, dark: Boolean): Color {
+fun tintBg(argb: Int, dark: Boolean): Color {
     val hsl = FloatArray(3); ColorUtils.colorToHSL(argb, hsl)
     hsl[1] = hsl[1].coerceIn(0.12f, 0.5f); hsl[2] = if (dark) 0.16f else 0.9f
     return Color(ColorUtils.HSLToColor(hsl))
@@ -87,10 +87,12 @@ fun NowPlaying(
             while (true) { val n = withFrameNanos { it }; angle = (angle + (n - last) / 1e9f * 36f) % 360f; last = n }
         }
     }
-    var flash by remember { mutableStateOf<String?>(null) }
+    var flash by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     LaunchedEffect(flash) { if (flash != null) { delay(650); flash = null } }
 
-    Column(Modifier.fillMaxSize().background(bg)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(bg)) {
+    val compact = maxHeight < 680.dp
+    Column(Modifier.fillMaxSize()) {
         Column(Modifier.weight(1f).draggable(dragState, Orientation.Vertical, onDragStopped = { v -> onStop(v) })) {
             if (!poster) NpHeader(vm, song, collapse, on, Color.Transparent)
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -100,7 +102,7 @@ fun NowPlaying(
                             val back = o.x < size.width / 2f
                             pc.seekBy(if (back) -st.seekStep * 1000L else st.seekStep * 1000L)
                             h.fire(Hap.Gesture)
-                            flash = if (back) "-${st.seekStep}s" else "+${st.seekStep}s"
+                            flash = back to (if (back) "-${st.seekStep}s" else "+${st.seekStep}s")
                         }) else null
                         detectTapGestures(onDoubleTap = onDouble, onTap = { h.fire(Hap.Play); pc.toggle() })
                     }
@@ -108,23 +110,30 @@ fun NowPlaying(
                     Stage(vm, style, pager, on, accent, angle = { angle }, micGranted, requestMic)
                 }
                 if (poster) NpHeader(vm, song, collapse, Color.White, Color.Black.copy(alpha = 0.35f), Modifier.align(Alignment.TopCenter))
-                flash?.let {
-                    Box(Modifier.align(Alignment.Center).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 18.dp, vertical = 10.dp)) {
-                        Txt(it, 16, color = Color.White, weight = FontWeight.Bold)
+                flash?.let { (back, txt) ->
+                    Row(
+                        Modifier.align(if (back) Alignment.CenterStart else Alignment.CenterEnd).padding(horizontal = 28.dp)
+                            .clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Ic(if (back) Icons.Rounded.FastRewind else Icons.Rounded.FastForward, 20.dp, Color.White)
+                        Spacer(Modifier.width(6.dp))
+                        Txt(txt, 16, color = Color.White, weight = FontWeight.Bold)
                     }
                 }
             }
-            if (style != "minimal") TitleBlock(vm, song, on, muted, collapse)
+            if (style != "minimal") TitleBlock(vm, song, on, muted, collapse, compact, st.formatTags)
         }
         Column(Modifier.navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 10.dp)) {
             val dur = pc.durationMs.takeIf { it > 0 } ?: song.durationMs
-            SeekBar({ pc.positionMs }, dur, accent, track, { pc.seekTo(it) })
+            SeekBar({ pc.positionMs }, dur, accent, if (st.waveSeek) on.copy(alpha = 0.22f) else track, { pc.seekTo(it) }, wave = st.waveSeek, seed = song.key)
             TimeRow(pc, st, dur, muted)
             Spacer(Modifier.height(6.dp))
-            Controls(pc, st, on, accent, onAccent)
+            Controls(pc, st, on, accent, onAccent, compact)
             Spacer(Modifier.height(8.dp))
             Footer(vm, song, on, muted, accent)
         }
+    }
     }
 }
 
@@ -138,14 +147,20 @@ private fun NpHeader(vm: AppViewModel, song: Song, collapse: () -> Unit, ink: Co
 }
 
 @Composable
-private fun TitleBlock(vm: AppViewModel, song: Song, on: Color, muted: Color, collapse: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp)) {
-        Txt(song.title, 26, color = on, head = true, lines = 2)
+private fun TitleBlock(vm: AppViewModel, song: Song, on: Color, muted: Color, collapse: () -> Unit, compact: Boolean, tags: Boolean) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = if (compact) 8.dp else 14.dp)) {
+        Txt(song.title, if (compact) 22 else 26, color = on, head = true, lines = 2)
         Spacer(Modifier.height(4.dp))
         Txt(song.artist, 17, Modifier.clip(cardShape(0.4f)).tappable({
             song.artists(vm.settings.splitArtists).firstOrNull()?.let { vm.openGroup(Kind.Artist, it); collapse() }
         }), color = muted, weight = FontWeight.Medium)
-        Txt(song.album, 13, color = muted.copy(alpha = 0.8f))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+            Txt(song.album, 13, Modifier.weight(1f, fill = false), color = muted.copy(alpha = 0.8f))
+            if (tags && song.quality != Quality.Unknown) {
+                Spacer(Modifier.width(8.dp))
+                QualityTag(song, Modifier.tappable({ vm.sheet = Sheet.Info(song) }), long = true, color = muted)
+            }
+        }
     }
 }
 
@@ -163,15 +178,17 @@ private fun TimeRow(pc: PlayerController, st: Settings, dur: Long, muted: Color)
 }
 
 @Composable
-private fun Controls(pc: PlayerController, st: Settings, on: Color, accent: Color, onAccent: Color) {
+private fun Controls(pc: PlayerController, st: Settings, on: Color, accent: Color, onAccent: Color, compact: Boolean) {
     val round = th.radius >= 20
-    val playShape = if (round) CircleShape else RoundedCornerShape((th.radius + 6).dp)
+    val playShape = if (th.squircle) RoundedCornerShape(24.dp) else if (round) CircleShape else RoundedCornerShape((th.radius + 6).dp)
+    val ringMod = if (th.ring) Modifier.border(1.dp, on.copy(alpha = 0.22f), CircleShape) else Modifier
+    val big = if (compact) 64.dp else 72.dp
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         IconBtn(Icons.Rounded.Shuffle, "Shuffle", { pc.toggleShuffle() }, tint = if (pc.shuffle) accent else on.copy(alpha = 0.6f))
-        IconBtn(Icons.Rounded.SkipPrevious, "Previous", { pc.prev() }, size = 56.dp, iconSize = 34.dp, tint = on, hap = Hap.Play,
+        IconBtn(Icons.Rounded.SkipPrevious, "Previous", { pc.prev() }, ringMod, size = 56.dp, iconSize = 30.dp, tint = on, hap = Hap.Play,
             onLong = { pc.seekBy(-st.seekStep * 1000L) })
         Box(
-            Modifier.size(72.dp).clip(playShape).background(accent).bounce({ pc.toggle() }, { pc.stop() }, Hap.Play, 0.9f)
+            Modifier.size(big).clip(playShape).background(accent).bounce({ pc.toggle() }, { pc.stop() }, Hap.Play, 0.9f)
                 .semantics { contentDescription = "Play or pause" },
             contentAlignment = Alignment.Center,
         ) {
@@ -179,7 +196,7 @@ private fun Controls(pc: PlayerController, st: Settings, on: Color, accent: Colo
                 Ic(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, 36.dp, onAccent)
             }
         }
-        IconBtn(Icons.Rounded.SkipNext, "Next", { pc.next() }, size = 56.dp, iconSize = 34.dp, tint = on, hap = Hap.Play,
+        IconBtn(Icons.Rounded.SkipNext, "Next", { pc.next() }, ringMod, size = 56.dp, iconSize = 30.dp, tint = on, hap = Hap.Play,
             onLong = { pc.seekBy(st.seekStep * 1000L) })
         IconBtn(
             if (pc.repeat == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,

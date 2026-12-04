@@ -3,6 +3,7 @@ package com.helldante.app.player
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -15,6 +16,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.helldante.app.data.PlayEvent
 import com.helldante.app.data.SavedQueue
 import com.helldante.app.data.Song
 import kotlinx.coroutines.CoroutineScope
@@ -52,10 +54,14 @@ class PlayerController(
     var onMessage: ((String) -> Unit)? = null
     var onListenSeconds: (() -> Unit)? = null
     var onSnapshot: ((SavedQueue) -> Unit)? = null
+    var onSession: ((PlayEvent) -> Unit)? = null
 
     private var origIndex: Map<String, Int> = emptyMap()
     private var countedKey: String? = null
     private var errorStreak = 0
+    private var sessionKey: String? = null
+    private var sessionDur = 0L
+    private var listenAcc = 0L
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -66,11 +72,15 @@ class PlayerController(
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { wantsPlay = playWhenReady }
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val c = mc ?: return
+            flushSession(reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
             currentKey = mediaItem?.mediaId
             queueIndex = c.currentMediaItemIndex
             countedKey = null
             positionMs = 0
             durationMs = Math.max(0L, c.duration.takeIf { it > 0 } ?: resolve(mediaItem?.mediaId ?: "")?.durationMs ?: 0L)
+            sessionKey = mediaItem?.mediaId
+            sessionDur = durationMs
+            listenAcc = 0L
             mediaItem?.mediaId?.let { onStarted?.invoke(it) }
             errorStreak = 0
             snapshot()
@@ -109,6 +119,7 @@ class PlayerController(
                 queueIndex = c.currentMediaItemIndex
                 positionMs = c.currentPosition
                 durationMs = c.duration.takeIf { it > 0 } ?: 0L
+                sessionKey = currentKey; sessionDur = durationMs; listenAcc = 0L
                 syncQueue()
                 connected = true
                 startTicker()
@@ -120,9 +131,14 @@ class PlayerController(
     private fun startTicker() {
         scope.launch {
             var tick = 0
+            var lastTick = SystemClock.elapsedRealtime()
             while (true) {
+                val nowTick = SystemClock.elapsedRealtime()
+                val dt = nowTick - lastTick
+                lastTick = nowTick
                 val c = mc
                 if (c != null && isPlaying) {
+                    if (dt in 1L..1500L) listenAcc += dt
                     positionMs = c.currentPosition
                     if (c.duration > 0) durationMs = c.duration
                     val k = currentKey
@@ -136,6 +152,18 @@ class PlayerController(
                 } else delay(600)
             }
         }
+    }
+
+    /** Closes the current listening session and reports it. Sessions shorter than 1.5 s are ignored. */
+    private fun flushSession(natural: Boolean) {
+        val k = sessionKey ?: return
+        val listened = listenAcc
+        val dur = sessionDur
+        sessionKey = null
+        listenAcc = 0L
+        if (listened < 1500L) return
+        val done = natural || (dur > 0L && listened >= dur * 85L / 100L)
+        onSession?.invoke(PlayEvent(System.currentTimeMillis(), k, listened, dur, done))
     }
 
     private fun syncQueue() {

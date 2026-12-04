@@ -5,11 +5,17 @@ package com.helldante.app.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -22,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -48,6 +55,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.helldante.app.data.*
 import com.helldante.app.player.PlayerController
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -229,36 +239,66 @@ fun EqBars(color: Color, active: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
+// ---- Format / quality tag -------------------------------------------------------------------------------------
+/** Small boxed tag such as FLAC or MP3 · 320. Lossless and hi-res get the accent, everything else stays quiet. */
+@Composable
+fun QualityTag(song: Song, modifier: Modifier = Modifier, long: Boolean = false, color: Color = pal.muted) {
+    val q = song.quality
+    val strong = q == Quality.HiRes || q == Quality.Lossless
+    val c = if (strong) pal.ink else color
+    val label = if (long) song.qualityLine() else if (q == Quality.HiRes) "${song.format} HI-RES" else song.format
+    Box(
+        modifier.clip(RoundedCornerShape(4.dp)).border(1.dp, c.copy(alpha = if (strong) 0.9f else 0.55f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+    ) { Txt(label, 10, color = c, weight = FontWeight.Bold, spacing = 0.3f) }
+}
+
 // ---- Song row -------------------------------------------------------------------------------------------------
 @Composable
 fun SongRow(
     song: Song, current: Boolean, playing: Boolean, fav: Boolean, compact: Boolean,
     onClick: () -> Unit, onMore: () -> Unit, modifier: Modifier = Modifier, subtitle: String? = null,
+    rank: Int = 0, showTag: Boolean = true,
 ) {
     val p = pal
     val artSize = if (compact) 42.dp else 52.dp
+    val card = th.cards
+    val rowShape = cardShape(0.7f)
     Row(
-        modifier.fillMaxWidth().tappable(onClick, onMore)
-            .padding(horizontal = 20.dp, vertical = if (compact) 6.dp else 8.dp),
+        modifier.fillMaxWidth()
+            .padding(horizontal = if (card) 12.dp else 0.dp, vertical = if (card) 3.dp else 0.dp)
+            .then(if (card) Modifier.clip(rowShape).background(if (current) p.raised else p.surface) else Modifier)
+            .tappable(onClick, onMore)
+            .padding(horizontal = if (card) 10.dp else 20.dp, vertical = if (compact) 6.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (rank > 0) Txt("$rank", 15, Modifier.width(28.dp), color = if (current) p.ink else p.muted, weight = FontWeight.Bold)
         Box(Modifier.size(artSize)) {
             Art(song, Modifier.fillMaxSize(), px = 128)
             if (current) Box(Modifier.fillMaxSize().clip(artShape()).background(Color.Black.copy(alpha = 0.5f)), contentAlignment = Alignment.Center) {
-                EqBars(p.accent, playing)
+                EqBars(Color.White, playing)
             }
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Txt(song.title, 15, color = if (current) p.accent else p.on, weight = FontWeight.SemiBold)
+            Txt(song.title, 15, color = if (current) p.ink else p.on, weight = FontWeight.SemiBold)
             Spacer(Modifier.height(2.dp))
-            Txt(subtitle ?: "${song.artist} · ${fmtTime(song.durationMs)}", 13, color = p.muted)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (showTag && (song.quality == Quality.Lossless || song.quality == Quality.HiRes)) {
+                    QualityTag(song); Spacer(Modifier.width(6.dp))
+                }
+                Txt(subtitle ?: "${song.artist} · ${fmtTime(song.durationMs)}", 13, Modifier.weight(1f, fill = false), color = p.muted)
+            }
         }
-        if (fav) Ic(Icons.Rounded.Favorite, 16.dp, p.accent, Modifier.padding(horizontal = 6.dp))
+        if (fav) Ic(Icons.Rounded.Favorite, 16.dp, p.ink, Modifier.padding(horizontal = 6.dp))
         IconBtn(Icons.Rounded.MoreVert, "More", onMore, size = 40.dp, iconSize = 20.dp, tint = p.muted)
     }
 }
 
+/**
+ * Swipe-to-act row. Lighter than SwipeToDismissBox: nothing is composed behind the row until a finger is down,
+ * so long lists scroll without the per-row anchored-draggable overhead.
+ */
 @Composable
 fun SwipeRow(
     enabled: Boolean, right: String, left: String, onRight: () -> Unit, onLeft: () -> Unit,
@@ -267,48 +307,80 @@ fun SwipeRow(
     if (!enabled || (right == "none" && left == "none")) { content(); return }
     val p = pal
     val h = LocalHaptics.current
-    val state = rememberSwipeToDismissBoxState(confirmValueChange = { v ->
-        when (v) {
-            SwipeToDismissBoxValue.StartToEnd -> if (right != "none") onRight()
-            SwipeToDismissBoxValue.EndToStart -> if (left != "none") onLeft()
-            else -> {}
-        }
-        false
-    })
-    LaunchedEffect(state.targetValue) { if (state.targetValue != SwipeToDismissBoxValue.Settled) h.fire(Hap.Gesture) }
-    SwipeToDismissBox(
-        state = state,
-        enableDismissFromStartToEnd = right != "none",
-        enableDismissFromEndToStart = left != "none",
-        backgroundContent = {
-            val dir = state.dismissDirection
-            val kind = if (dir == SwipeToDismissBoxValue.StartToEnd) right else left
+    val scope = rememberCoroutineScope()
+    var offset by remember { mutableFloatStateOf(0f) }
+    var width by remember { mutableFloatStateOf(1f) }
+    var armed by remember { mutableIntStateOf(0) }   // -1 left, 0 none, 1 right
+    var back by remember { mutableStateOf<Job?>(null) }
+    val rightOk = right != "none"
+    val leftOk = left != "none"
+    val state = rememberDraggableState { d ->
+        val lo = if (leftOk) -width * 0.45f else 0f
+        val hi = if (rightOk) width * 0.45f else 0f
+        val next = (offset + d * 0.85f).coerceIn(lo, hi)
+        val a = if (next > width * 0.28f) 1 else if (next < -width * 0.28f) -1 else 0
+        if (a != armed) { armed = a; if (a != 0) h.fire(Hap.Gesture) }
+        offset = next
+    }
+    Box(Modifier.fillMaxWidth().onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }) {
+        val dx = offset
+        if (dx != 0f) {
+            val kind = if (dx > 0f) right else left
             val icon = when (kind) { "next" -> Icons.Rounded.PlaylistPlay; "queue" -> Icons.Rounded.PlaylistAdd; else -> Icons.Rounded.Favorite }
             val label = when (kind) { "next" -> "Play next"; "queue" -> "Add to queue"; else -> "Favorite" }
+            val on = armed != 0
             Row(
-                Modifier.fillMaxSize().background(p.accent).padding(horizontal = 24.dp),
-                horizontalArrangement = if (dir == SwipeToDismissBoxValue.StartToEnd) Arrangement.Start else Arrangement.End,
+                Modifier.matchParentSize().background(if (on) p.accent else p.raised).padding(horizontal = 24.dp),
+                horizontalArrangement = if (dx > 0f) Arrangement.Start else Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (dir != SwipeToDismissBoxValue.Settled) {
-                    Ic(icon, 20.dp, p.onAccent); Spacer(Modifier.width(8.dp))
-                    Txt(label, 13, color = p.onAccent, weight = FontWeight.Bold)
-                }
+                Ic(icon, 20.dp, if (on) p.onAccent else p.muted); Spacer(Modifier.width(8.dp))
+                Txt(label, 13, color = if (on) p.onAccent else p.muted, weight = FontWeight.Bold)
             }
-        },
-        content = { Box(Modifier.background(p.bg)) { content() } },
-    )
+        }
+        Box(
+            Modifier.graphicsLayer { translationX = offset }.background(p.bg)
+                .draggable(
+                    state, Orientation.Horizontal,
+                    onDragStarted = { back?.cancel() },
+                    onDragStopped = {
+                        val fire = armed
+                        armed = 0
+                        if (fire == 1) onRight() else if (fire == -1) onLeft()
+                        back = scope.launch { animate(offset, 0f, animationSpec = spring(0.8f, 500f)) { v, _ -> offset = v } }
+                    },
+                ),
+        ) { content() }
+    }
 }
 
 // ---- Seek bar -------------------------------------------------------------------------------------------------
+/** Deterministic bar heights for a song. This is a visual texture, not the real waveform of the file. */
+private fun fakeWave(seed: String, n: Int): FloatArray {
+    var x = seed.hashCode().toLong() xor 0x5DEECE66DL
+    val out = FloatArray(n)
+    var prev = 0.5f
+    for (i in 0 until n) {
+        x = (x * 6364136223846793005L + 1442695040888963407L)
+        val r = ((x ushr 33).toInt() and 0xFFFF) / 65535f
+        prev = prev * 0.45f + r * 0.55f + 0.08f
+        out[i] = prev.coerceIn(0.14f, 1f)
+    }
+    return out
+}
+
 @Composable
-fun SeekBar(pos: () -> Long, dur: Long, fg: Color, track: Color, onSeek: (Long) -> Unit, modifier: Modifier = Modifier) {
+fun SeekBar(
+    pos: () -> Long, dur: Long, fg: Color, track: Color, onSeek: (Long) -> Unit, modifier: Modifier = Modifier,
+    wave: Boolean = false, seed: String = "",
+) {
     var drag by remember { mutableStateOf<Float?>(null) }
     var w by remember { mutableFloatStateOf(1f) }
     val h = LocalHaptics.current
     val thick by animateFloatAsState(if (drag != null) 10f else 6f, tween(120), label = "thick")
+    val bars = remember(seed) { fakeWave(seed, 64) }
     Box(
-        modifier.fillMaxWidth().height(36.dp).onSizeChanged { w = it.width.toFloat().coerceAtLeast(1f) }
+        modifier.fillMaxWidth().height(if (wave) 48.dp else 36.dp).onSizeChanged { w = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(dur) { detectTapGestures { o -> onSeek(((o.x / w).coerceIn(0f, 1f) * dur).toLong()) } }
             .pointerInput(dur) {
                 var last = -1
@@ -328,10 +400,22 @@ fun SeekBar(pos: () -> Long, dur: Long, fg: Color, track: Color, onSeek: (Long) 
         Canvas(Modifier.fillMaxSize()) {
             val frac = drag ?: if (dur > 0) (pos().toFloat() / dur).coerceIn(0f, 1f) else 0f
             val cy = size.height / 2f
-            val t = thick.dp.toPx()
-            drawRoundRect(track, Offset(0f, cy - t / 2), Size(size.width, t), CornerRadius(t / 2))
-            drawRoundRect(fg, Offset(0f, cy - t / 2), Size(size.width * frac, t), CornerRadius(t / 2))
-            drawCircle(fg, radius = (t / 2) + 4.dp.toPx(), center = Offset(size.width * frac, cy))
+            if (wave) {
+                val n = bars.size
+                val slot = size.width / n
+                val bw = slot * 0.56f
+                val boost = if (drag != null) 1.12f else 1f
+                for (i in 0 until n) {
+                    val bh = (size.height * bars[i] * boost).coerceAtMost(size.height)
+                    val played = (i + 0.5f) / n <= frac
+                    drawRoundRect(if (played) fg else track, Offset(i * slot + (slot - bw) / 2f, cy - bh / 2f), Size(bw, bh), CornerRadius(bw / 2f))
+                }
+            } else {
+                val t = thick.dp.toPx()
+                drawRoundRect(track, Offset(0f, cy - t / 2), Size(size.width, t), CornerRadius(t / 2))
+                drawRoundRect(fg, Offset(0f, cy - t / 2), Size(size.width * frac, t), CornerRadius(t / 2))
+                drawCircle(fg, radius = (t / 2) + 4.dp.toPx(), center = Offset(size.width * frac, cy))
+            }
         }
     }
 }
@@ -372,4 +456,95 @@ fun EmptyState(icon: ImageVector, title: String, body: String, modifier: Modifie
 @Composable
 fun Modifier.hairline(color: Color = pal.line): Modifier = this.drawBehind {
     drawRect(color, Offset(0f, 0f), Size(size.width, 1.dp.toPx()))
+}
+
+// ---- Smooth scroll helpers ------------------------------------------------------------------------------------
+/** Scroll to the top without a long animated ride through hundreds of rows: jump close first, then glide the rest. */
+suspend fun LazyListState.smoothTop() {
+    if (firstVisibleItemIndex > 12) scrollToItem(12)
+    animateScrollToItem(0)
+}
+
+suspend fun LazyGridState.smoothTop() {
+    if (firstVisibleItemIndex > 12) scrollToItem(12)
+    animateScrollToItem(0)
+}
+
+/**
+ * Thin scroll thumb for a long list. Fades in while scrolling; grab it to jump through the list, with a bubble
+ * showing the section (first letter or year) you are over. Put it in a Box on top of the list.
+ */
+@Composable
+fun BoxScope.FastScroller(state: LazyListState, label: (Int) -> String, modifier: Modifier = Modifier) {
+    val p = pal
+    val h = LocalHaptics.current
+    var dragging by remember { mutableStateOf(false) }
+    var target by remember { mutableIntStateOf(-1) }
+    var shown by remember { mutableStateOf(false) }
+    val total = state.layoutInfo.totalItemsCount
+    val moving = state.isScrollInProgress
+    LaunchedEffect(moving, dragging) {
+        if (moving || dragging) shown = true else { delay(900); shown = false }
+    }
+    LaunchedEffect(target) { if (target >= 0) state.scrollToItem(target) }
+    if (total < 40) return
+    val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(if (shown) 120 else 260), label = "fsAlpha")
+    if (alpha <= 0.01f) return
+
+    var trackH by remember { mutableFloatStateOf(1f) }
+    val density = LocalDensity.current
+    val thumbH = with(density) { 56.dp.toPx() }
+    val first = state.firstVisibleItemIndex
+    val frac = if (total <= 1) 0f else (first.toFloat() / (total - 1)).coerceIn(0f, 1f)
+
+    Box(
+        modifier.align(Alignment.CenterEnd).fillMaxHeight().width(36.dp).padding(vertical = 8.dp)
+            .onSizeChanged { trackH = it.height.toFloat().coerceAtLeast(1f) }
+            .graphicsLayer { this.alpha = alpha }
+            .pointerInput(total) {
+                detectVerticalDragGestures(
+                    onDragStart = { dragging = true; h.fire(Hap.Gesture) },
+                    onDragEnd = { dragging = false; target = -1 },
+                    onDragCancel = { dragging = false; target = -1 },
+                ) { change, _ ->
+                    change.consume()
+                    val f = ((change.position.y - thumbH / 2f) / (trackH - thumbH).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    val idx = (f * (total - 1)).toInt()
+                    if (idx != target) { target = idx; h.fire(Hap.Tick) }
+                }
+            },
+    ) {
+        val y = frac * (trackH - thumbH)
+        Box(
+            Modifier.align(Alignment.TopEnd).offset { IntOffset(0, y.toInt()) }.padding(end = 6.dp)
+                .width(if (dragging) 8.dp else 4.dp).height(56.dp).clip(CircleShape)
+                .background(if (dragging) p.accent else p.muted.copy(alpha = 0.7f)),
+        )
+        if (dragging) {
+            val idx = if (target >= 0) target else first
+            Box(
+                Modifier.align(Alignment.TopEnd).offset { IntOffset(-with(density) { 28.dp.toPx() }.toInt(), y.toInt()) }
+                    .size(52.dp).clip(RoundedCornerShape(16.dp)).background(p.accent),
+                contentAlignment = Alignment.Center,
+            ) { val l = label(idx)
+                Txt(l, if (l.length > 2) 13 else 20, color = p.onAccent, weight = FontWeight.ExtraBold, align = TextAlign.Center) }
+        }
+    }
+}
+
+// ---- Browse tile (flat color block with tilted artwork, like the explore reference) ---------------------------
+@Composable
+fun BrowseTile(title: String, count: String, tone: Int, art: Song?, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val dark = LocalIsDark.current
+    val c = tileColor(tone, dark)
+    val ink = inkOn(c)
+    Box(
+        modifier.fillMaxWidth().height(96.dp).clip(cardShape(0.8f)).background(c).bounce(onClick, scale = 0.97f),
+    ) {
+        if (art != null) Art(art, Modifier.align(Alignment.BottomEnd).offset(x = 14.dp, y = 12.dp).size(64.dp).rotate(18f), px = 160, shape = RoundedCornerShape(8.dp))
+        Column(Modifier.padding(14.dp)) {
+            Txt(title, 17, color = ink, head = true)
+            Txt(count, 12, color = ink.copy(alpha = 0.78f), weight = FontWeight.Medium)
+        }
+    }
 }

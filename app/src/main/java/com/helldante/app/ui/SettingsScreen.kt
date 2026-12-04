@@ -31,7 +31,7 @@ import com.helldante.app.data.*
 fun SettingsScreen(vm: AppViewModel, onExport: () -> Unit, onImport: () -> Unit, requestMic: () -> Unit) {
     val st = vm.settings
     val state = LocalScroll.current.list("settings")
-    ScrollTopEffect(vm) { state.animateScrollToItem(0) }
+    ScrollTopEffect(vm) { state.smoothTop() }
     val p = pal
     val h = LocalHaptics.current
 
@@ -111,9 +111,31 @@ fun SettingsScreen(vm: AppViewModel, onExport: () -> Unit, onImport: () -> Unit,
                         NpStyleCard(id, label, st.npStyle == id) { st.npStyle = id; if (id == "spectrum") requestMic() }
                     }
                 }
+                SwitchRow("Waveform seek bar", "Bars instead of a line. A visual texture, not the file's real waveform", st.waveSeek) { st.waveSeek = it }
+                SwitchRow("Format tags", "Show FLAC, hi-res and MP3 bitrate tags in lists and the player", st.formatTags) { st.formatTags = it }
                 Pad {
                     Txt("Colors", 13, Modifier.padding(bottom = 6.dp), color = p.muted)
                     Segmented(listOf("album" to "From album art", "theme" to "From theme"), st.npColor, { st.npColor = it })
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------- Insights
+        item {
+            Card("Insights") {
+                Row(Modifier.fillMaxWidth().tappable({ vm.openStats() }).padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Txt("Listening stats", 15, weight = FontWeight.Medium)
+                        Txt("${vm.user.events.size} sessions logged on this phone", 12, color = p.muted)
+                    }
+                    Ic(Icons.Rounded.ChevronRight, 18.dp, p.muted)
+                }
+                Row(Modifier.fillMaxWidth().tappable({ vm.refreshMixes(true); vm.toast("Mixes refreshed") }).padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Txt("Refresh mixes", 15, weight = FontWeight.Medium)
+                        Txt("Mixes stay the same for a day unless you refresh", 12, color = p.muted, lines = 2)
+                    }
+                    Ic(Icons.Rounded.Refresh, 20.dp, p.muted)
                 }
             }
         }
@@ -242,7 +264,7 @@ private fun ThemeCard(t: ThemeSpec, selected: Boolean, onClick: () -> Unit) {
     val r = (t.radius * 0.6f).dp
     Column(
         Modifier.width(112.dp).clip(RoundedCornerShape((t.radius * 0.7f + 4).dp)).background(c.bg)
-            .border(if (selected) 2.5.dp else 1.dp, if (selected) pal.accent else pal.line, RoundedCornerShape((t.radius * 0.7f + 4).dp))
+            .border(if (selected) 2.5.dp else 1.dp, if (selected) pal.ink else pal.line, RoundedCornerShape((t.radius * 0.7f + 4).dp))
             .tappable(onClick).padding(10.dp),
     ) {
         Text("Aa", t.font, c.on, t.head)
@@ -268,7 +290,7 @@ private fun NpStyleCard(id: String, label: String, selected: Boolean, onClick: (
     val p = pal
     Column(
         Modifier.width(84.dp).clip(cardShape(0.7f)).background(p.raised)
-            .border(if (selected) 2.5.dp else 1.dp, if (selected) p.accent else p.line, cardShape(0.7f))
+            .border(if (selected) 2.5.dp else 1.dp, if (selected) p.ink else p.line, cardShape(0.7f))
             .tappable(onClick).padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

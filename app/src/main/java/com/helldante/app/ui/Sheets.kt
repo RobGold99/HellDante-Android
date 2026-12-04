@@ -58,7 +58,7 @@ fun SheetHost(vm: AppViewModel) {
             Box(Modifier.padding(top = 10.dp, bottom = 6.dp).width(36.dp).height(4.dp).background(p.line, RoundedCornerShape(2.dp)))
         },
     ) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
+        Column(Modifier.imePadding().navigationBarsPadding().padding(bottom = 12.dp)) {
             when (cur) {
                 is Sheet.SongMenu -> SongMenuSheet(vm, cur, close)
                 is Sheet.GroupMenu -> GroupMenuSheet(vm, cur, close)
@@ -111,6 +111,7 @@ private fun SongMenuSheet(vm: AppViewModel, s: Sheet.SongMenu, close: () -> Unit
     Spacer(Modifier.height(6.dp))
     ActionRow(Icons.Rounded.PlaylistPlay, "Play next", { vm.playNext(listOf(song)); close() })
     ActionRow(Icons.Rounded.QueueMusic, "Add to queue", { vm.enqueue(listOf(song)); close() })
+    ActionRow(Icons.Rounded.AutoAwesome, "Start song mix", { vm.startSongMix(song); close() }, trailing = "Similar songs")
     ActionRow(if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (fav) "Remove from favorites" else "Add to favorites", { vm.toggleFav(song); close() })
     ActionRow(Icons.Rounded.PlaylistAdd, "Add to playlist", { vm.sheet = Sheet.AddTo(listOf(song)) })
     if (s.playlist != null && !s.playlist.startsWith("#"))
@@ -131,6 +132,10 @@ private fun GroupMenuSheet(vm: AppViewModel, s: Sheet.GroupMenu, close: () -> Un
     ActionRow(Icons.Rounded.PlaylistPlay, "Play next", { vm.playNext(g.songs); close() })
     ActionRow(Icons.Rounded.QueueMusic, "Add to queue", { vm.enqueue(g.songs); close() })
     ActionRow(Icons.Rounded.PlaylistAdd, "Add to playlist", { vm.sheet = Sheet.AddTo(g.songs) })
+    if (g.kind == Kind.Playlist && g.system && g.songs.isNotEmpty()) ActionRow(Icons.Rounded.PlaylistAdd, "Save as playlist", {
+        val day = java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault()).format(java.util.Date())
+        vm.createPlaylist(g.title + " · " + day, g.songs); close()
+    })
     if (g.kind == Kind.Folder) ActionRow(Icons.Rounded.VisibilityOff, "Hide this folder from library", {
         vm.settings.setExcluded(vm.settings.excludedSet() + g.key); vm.rescan(); close()
     })
@@ -148,7 +153,7 @@ private fun GroupMenuSheet(vm: AppViewModel, s: Sheet.GroupMenu, close: () -> Un
 @Composable
 private fun AddToSheet(vm: AppViewModel, s: Sheet.AddTo, close: () -> Unit) {
     SheetTitle("Add to playlist", if (s.songs.size == 1) s.songs[0].title else "${s.songs.size} songs")
-    ActionRow(Icons.Rounded.Add, "New playlist", { vm.sheet = Sheet.NewPlaylist(s.songs) }, tint = pal.accent)
+    ActionRow(Icons.Rounded.Add, "New playlist", { vm.sheet = Sheet.NewPlaylist(s.songs) }, tint = pal.ink)
     Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
         vm.user.playlists.forEach { (name, keys) ->
             ActionRow(Icons.Rounded.QueueMusic, name, { vm.addToPlaylist(name, s.songs); close() }, trailing = "${keys.size}")
@@ -171,7 +176,7 @@ private fun NameSheet(title: String, action: String, initial: String, onDone: (S
         BasicTextField(
             text, { text = it }, Modifier.fillMaxWidth().focusRequester(fr), singleLine = true,
             textStyle = TextStyle(color = p.on, fontSize = 16.sp, fontFamily = th.font),
-            cursorBrush = SolidColor(p.accent),
+            cursorBrush = SolidColor(p.ink),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onDone(text) }),
         )
@@ -203,8 +208,8 @@ private fun SortSheet(vm: AppViewModel, s: Sheet.Sort) {
                 Modifier.fillMaxWidth().tappable({ vm.settings.setSort(s.scope, spec.copy(key = k)) }).padding(horizontal = 24.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Txt(label, 15, Modifier.weight(1f), color = if (on) p.accent else p.on, weight = if (on) FontWeight.Bold else FontWeight.Medium)
-                if (on) Ic(Icons.Rounded.Check, 20.dp, p.accent)
+                Txt(label, 15, Modifier.weight(1f), color = if (on) p.ink else p.on, weight = if (on) FontWeight.Bold else FontWeight.Medium)
+                if (on) Ic(Icons.Rounded.Check, 20.dp, p.ink)
             }
         }
     }
@@ -225,6 +230,8 @@ private fun InfoSheet(song: Song) {
         if (song.track > 0) add("Track" to (if (song.disc > 0) "${song.disc}-${song.track}" else "${song.track}"))
         if (song.composer.isNotBlank()) add("Composer" to song.composer)
         add("Length" to fmtTime(song.durationMs))
+        if (song.quality != Quality.Unknown) add("Quality" to song.qualityLine())
+        if (song.missingTags.isNotEmpty()) add("Missing tags" to song.missingTags.joinToString(", "))
         addAll(extra.filter { e -> this@buildList.none { it.first == e.first } })
         add("File size" to "%.1f MB".format(song.size / 1048576.0))
         add("Folder" to song.folder.ifBlank { "Storage" })
@@ -256,7 +263,7 @@ private fun QueueSheet(vm: AppViewModel, close: () -> Unit) {
         }
         if (pc.queueIndex + 1 < keys.size)
             Box(Modifier.clip(cardShape(0.6f)).tappable({ pc.clearUpcoming() }).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Txt("Clear upcoming", 13, color = pal.accent, weight = FontWeight.SemiBold)
+                Txt("Clear upcoming", 13, color = pal.ink, weight = FontWeight.SemiBold)
             }
     }
     LazyColumn(Modifier.heightIn(max = 560.dp), state = st) {
@@ -271,7 +278,7 @@ private fun QueueSheet(vm: AppViewModel, close: () -> Unit) {
                     Art(song, Modifier.size(44.dp), px = 96)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Txt(song.title, 14, color = if (cur) pal.accent else pal.on, weight = FontWeight.SemiBold)
+                        Txt(song.title, 14, color = if (cur) pal.ink else pal.on, weight = FontWeight.SemiBold)
                         Txt(song.artist, 12, color = pal.muted)
                     }
                     if (!cur) IconBtn(Icons.Rounded.Close, "Remove", { pc.removeAt(i) }, size = 36.dp, iconSize = 18.dp, tint = pal.muted)
@@ -290,8 +297,8 @@ private fun ChoiceSheet(c: Sheet.Choice, close: () -> Unit) {
             Modifier.fillMaxWidth().tappable({ c.onPick(k); close() }).padding(horizontal = 24.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Txt(label, 15, Modifier.weight(1f), color = if (on) pal.accent else pal.on, weight = if (on) FontWeight.Bold else FontWeight.Medium)
-            if (on) Ic(Icons.Rounded.Check, 20.dp, pal.accent)
+            Txt(label, 15, Modifier.weight(1f), color = if (on) pal.ink else pal.on, weight = if (on) FontWeight.Bold else FontWeight.Medium)
+            if (on) Ic(Icons.Rounded.Check, 20.dp, pal.ink)
         }
     }
 }

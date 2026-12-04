@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -86,12 +87,13 @@ fun Root(vm: AppViewModel) {
         BackHandler(enabled = expand.value <= 0.02f && vm.stack.isEmpty() && vm.tab != Dest.Home) { vm.tab = Dest.Home }
 
         CompositionLocalProvider(LocalScroll provides scroll, LocalDock provides dockDp) {
+          Box(Modifier.align(Alignment.TopCenter).widthIn(max = 720.dp).fillMaxSize()) {
             val key: Any = vm.stack.lastOrNull() ?: vm.tab
             AnimatedContent(
                 targetState = key,
                 transitionSpec = {
-                    val push = targetState is Route.Detail
-                    val pop = initialState is Route.Detail && targetState is Dest
+                    val push = targetState is Route
+                    val pop = initialState is Route && targetState is Dest
                     when {
                         push -> (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 6 } + fadeIn(tween(220))) togetherWith fadeOut(tween(140))
                         pop -> (fadeIn(tween(220)) togetherWith (slideOutHorizontally(tween(240)) { it / 6 } + fadeOut(tween(160)))).apply { targetContentZIndex = -1f }
@@ -103,6 +105,7 @@ fun Root(vm: AppViewModel) {
                 Box(Modifier.fillMaxSize().background(p.bg)) {
                     when (k) {
                         is Route.Detail -> DetailScreen(vm, k)
+                        Route.Stats -> StatsScreen(vm)
                         Dest.Home -> HomeScreen(vm) { requestPerms() }
                         Dest.Library -> LibraryScreen(vm)
                         Dest.Search -> SearchScreen(vm)
@@ -147,6 +150,7 @@ fun Root(vm: AppViewModel) {
                 }
             }
             SheetHost(vm)
+          }
         }
     }
 }
@@ -156,9 +160,19 @@ fun Root(vm: AppViewModel) {
 private fun MiniPlayer(vm: AppViewModel, dragState: androidx.compose.foundation.gestures.DraggableState, onSettle: suspend (Float) -> Unit, onExpand: () -> Unit) {
     val pc = vm.player
     val p = pal
+    val ctx = LocalContext.current
+    val dark = LocalIsDark.current
     val pager = rememberQueuePager(pc)
+    val song = vm.songOf(pc.currentKey)
+    val tint by produceState(ArtStore.peek(song, 128)?.color ?: 0, song?.id) {
+        value = if (song == null) 0 else ArtStore.load(ctx, song, 128).color
+    }
+    val base = if (tint != 0 && vm.settings.npColor == "album") tintBg(tint, dark) else p.raised
+    val bg by animateColorAsState(base, tween(400), label = "miniBg")
+    val fg = if (bg.luminance() > 0.5f) Color(0xFF111111) else Color(0xFFF5F5F5)
+    val fav = song != null && song.key in vm.user.favSet
     Box(
-        Modifier.fillMaxWidth().clip(cardShape(0.9f)).background(p.raised)
+        Modifier.fillMaxWidth().clip(cardShape(0.9f)).background(bg)
             .then(if (th.outlined) Modifier.border(1.dp, p.line, cardShape(0.9f)) else Modifier)
             .draggable(dragState, Orientation.Vertical, onDragStopped = { v -> onSettle(v) }),
     ) {
@@ -172,11 +186,15 @@ private fun MiniPlayer(vm: AppViewModel, dragState: androidx.compose.foundation.
                     Art(s, Modifier.size(48.dp), px = 128, shape = artShape())
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Txt(s?.title ?: "", 14, weight = FontWeight.SemiBold)
-                        Txt(s?.artist ?: "", 12, color = p.muted)
+                        Txt(s?.title ?: "", 14, color = fg, weight = FontWeight.SemiBold)
+                        Txt(s?.artist ?: "", 12, color = fg.copy(alpha = 0.68f))
                     }
                 }
             }
+            if (song != null) IconBtn(
+                if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favorite", { vm.toggleFav(song) },
+                size = 40.dp, iconSize = 22.dp, tint = if (fav) fg else fg.copy(alpha = 0.7f),
+            )
             IconBtn(
                 if (pc.wantsPlay) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play or pause", { pc.toggle() },
                 size = 44.dp, tint = p.onAccent, bg = p.accent, hap = Hap.Play, onLong = { pc.stop() },
@@ -185,7 +203,8 @@ private fun MiniPlayer(vm: AppViewModel, dragState: androidx.compose.foundation.
         }
         Canvas(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(2.dp)) {
             val frac = if (pc.durationMs > 0) (pc.positionMs.toFloat() / pc.durationMs).coerceIn(0f, 1f) else 0f
-            drawRect(p.accent, size = Size(size.width * frac, size.height))
+            drawRect(fg.copy(alpha = 0.2f), size = size)
+            drawRect(fg, size = Size(size.width * frac, size.height))
         }
     }
 }
@@ -203,17 +222,17 @@ private fun NavBar(vm: AppViewModel) {
     val sel = if (vm.stack.isEmpty()) vm.tab else vm.tab
     when (th.nav) {
         NavStyle.Pill -> Box(Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp).navigationBarsPadding()) {
-            Row(Modifier.fillMaxWidth().clip(CircleShape).background(p.raised).padding(6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().clip(CircleShape).background(p.raised).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 items.forEach { it0 ->
                     val on = it0.dest == sel
                     val bg by animateColorAsState(if (on) p.accent else Color.Transparent, tween(180), label = "navbg")
+                    val w by animateFloatAsState(if (on) 1.9f else 1f, spring(0.8f, 500f), label = "navw")
                     Row(
-                        Modifier.height(48.dp).clip(CircleShape).background(bg).tappable({ vm.selectTab(it0.dest) })
-                            .padding(horizontal = if (on) 18.dp else 16.dp).animateContentSize(spring(0.8f, 500f)),
-                        verticalAlignment = Alignment.CenterVertically,
+                        Modifier.weight(w).heightIn(min = 48.dp).clip(CircleShape).background(bg).tappable({ vm.selectTab(it0.dest) }).padding(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Ic(it0.icon, 22.dp, if (on) p.onAccent else p.muted)
-                        if (on) { Spacer(Modifier.width(8.dp)); Txt(it0.label, 13, color = p.onAccent, weight = FontWeight.Bold) }
+                        if (on) { Spacer(Modifier.width(6.dp)); Txt(it0.label, 13, color = p.onAccent, weight = FontWeight.Bold) }
                     }
                 }
             }
@@ -228,8 +247,8 @@ private fun NavBar(vm: AppViewModel) {
                     Modifier.weight(1f).clip(cardShape(0.5f)).tappable({ vm.selectTab(it0.dest) }).padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Ic(it0.icon, 24.dp, if (on) p.accent else p.muted)
-                    Txt(it0.label, 11, color = if (on) p.accent else p.muted, weight = if (on) FontWeight.Bold else FontWeight.Medium)
+                    Ic(it0.icon, 24.dp, if (on) p.ink else p.muted)
+                    Txt(it0.label, 11, color = if (on) p.ink else p.muted, weight = if (on) FontWeight.Bold else FontWeight.Medium)
                 }
             }
         }
@@ -243,7 +262,7 @@ private fun NavBar(vm: AppViewModel) {
                     Column(Modifier.clip(cardShape(0.5f)).tappable({ vm.selectTab(it0.dest) }).padding(horizontal = 18.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Ic(it0.icon, 24.dp, if (on) p.on else p.muted)
                         Spacer(Modifier.height(4.dp))
-                        Box(Modifier.size(width = 14.dp, height = 2.dp).background(if (on) p.accent else Color.Transparent))
+                        Box(Modifier.size(width = 14.dp, height = 2.dp).background(if (on) p.ink else Color.Transparent))
                     }
                 }
             }

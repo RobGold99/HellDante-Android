@@ -64,23 +64,28 @@ fun sortedSongs(vm: AppViewModel, scope: String, base: List<Song>, spec: SortSpe
 fun SongList(
     vm: AppViewModel, list: List<Song>, state: LazyListState, modifier: Modifier = Modifier,
     playlist: String? = null, header: (LazyListScope.() -> Unit)? = null,
+    headerCount: Int = 0, label: ((Song) -> String)? = null, numbered: Boolean = false,
 ) {
     val st = vm.settings
     val pc = vm.player
     val favs = vm.user.favSet
-    LazyColumn(modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = LocalDock.current + 16.dp)) {
-        header?.invoke(this)
-        itemsIndexed(list, key = { _, s -> s.key }, contentType = { _, _ -> "song" }) { i, s ->
-            SwipeRow(
-                st.rowSwipe, st.rowRight, st.rowLeft,
-                onRight = { rowAction(vm, st.rowRight, s) }, onLeft = { rowAction(vm, st.rowLeft, s) },
-            ) {
-                SongRow(
-                    s, current = pc.currentKey == s.key, playing = pc.isPlaying, fav = s.key in favs, compact = st.compact,
-                    onClick = { vm.tapSong(list, i) }, onMore = { vm.sheet = Sheet.SongMenu(s, playlist) },
-                )
+    Box(modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = LocalDock.current + 16.dp)) {
+            header?.invoke(this)
+            itemsIndexed(list, key = { _, s -> s.key }, contentType = { _, _ -> "song" }) { i, s ->
+                SwipeRow(
+                    st.rowSwipe, st.rowRight, st.rowLeft,
+                    onRight = { rowAction(vm, st.rowRight, s) }, onLeft = { rowAction(vm, st.rowLeft, s) },
+                ) {
+                    SongRow(
+                        s, current = pc.currentKey == s.key, playing = pc.isPlaying, fav = s.key in favs, compact = st.compact,
+                        onClick = { vm.tapSong(list, i) }, onMore = { vm.sheet = Sheet.SongMenu(s, playlist) },
+                        rank = if (numbered) i + 1 else 0, showTag = st.formatTags,
+                    )
+                }
             }
         }
+        if (label != null) FastScroller(state, { idx -> list.getOrNull(idx - headerCount)?.let(label) ?: "" })
     }
 }
 
@@ -100,7 +105,7 @@ fun PlayShuffleHeader(vm: AppViewModel, list: List<Song>, count: String, onSort:
         Spacer(Modifier.width(4.dp))
         IconBtn(Icons.Rounded.Shuffle, "Shuffle", { vm.player.shuffleAll(list) }, size = 40.dp, bg = pal.raised)
         Spacer(Modifier.width(8.dp))
-        IconBtn(Icons.Rounded.PlayArrow, "Play", { vm.player.play(list, 0, false) }, size = 40.dp, bg = pal.accent, tint = pal.onAccent)
+        IconBtn(Icons.Rounded.PlayArrow, "Play", { vm.player.play(list, 0, false) }, size = 52.dp, iconSize = 28.dp, bg = pal.accent, tint = pal.onAccent, hap = Hap.Play)
     }
 }
 
@@ -114,7 +119,7 @@ fun GroupRow(vm: AppViewModel, g: Group, round: Boolean = false, icon: androidx.
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Box(Modifier.size(52.dp).clip(artShape()).background(p.raised), contentAlignment = Alignment.Center) { Ic(icon, 24.dp, p.accent) }
+            Box(Modifier.size(52.dp).clip(artShape()).background(p.raised), contentAlignment = Alignment.Center) { Ic(icon, 24.dp, p.ink) }
         } else Art(g.art, Modifier.size(52.dp), px = 128, shape = if (round) CircleShape else artShape())
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -142,10 +147,28 @@ fun AlbumCard(vm: AppViewModel, g: Group, modifier: Modifier = Modifier) {
 @Composable
 fun AlbumGrid(vm: AppViewModel, groups: List<Group>, state: LazyGridState, header: @Composable () -> Unit) {
     LazyVerticalGrid(
-        GridCells.Fixed(2), Modifier.fillMaxSize(), state = state,
+        GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), state = state,
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = LocalDock.current + 16.dp),
     ) {
-        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(2) }) { header() }
+        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { header() }
         items(groups, key = { it.key }) { g -> AlbumCard(vm, g) }
     }
+}
+
+fun groupIcon(kind: Kind, key: String): androidx.compose.ui.graphics.vector.ImageVector = when {
+    key == "#fav" -> Icons.Rounded.Favorite
+    key == "#recent" -> Icons.Rounded.History
+    key == "#top" -> Icons.Rounded.TrendingUp
+    key == "#new" -> Icons.Rounded.NewReleases
+    key == "#untagged" -> Icons.Rounded.Sell
+    key.startsWith("#mix:") -> Icons.Rounded.AutoAwesome
+    kind == Kind.Folder -> Icons.Rounded.Folder
+    kind == Kind.Genre -> Icons.Rounded.Piano
+    else -> Icons.Rounded.QueueMusic
+}
+
+/** First letter used by the fast scroller bubble. */
+fun letterOf(s: String): String {
+    val c = fold(s.trim()).firstOrNull() ?: return "#"
+    return if (c.isLetter()) c.uppercase() else "#"
 }

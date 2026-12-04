@@ -2,6 +2,7 @@
 
 package com.helldante.app.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -21,6 +23,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -38,7 +46,7 @@ import java.util.Calendar
 @Composable
 fun HomeScreen(vm: AppViewModel, onRequestPermission: () -> Unit) {
     val state = LocalScroll.current.list("home")
-    ScrollTopEffect(vm) { state.animateScrollToItem(0) }
+    ScrollTopEffect(vm) { state.smoothTop() }
     val p = pal
     val songs = vm.songs
     val user = vm.user
@@ -49,6 +57,7 @@ fun HomeScreen(vm: AppViewModel, onRequestPermission: () -> Unit) {
         item {
             Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Txt("HellDante", 24, Modifier.weight(1f), head = true)
+                IconBtn(Icons.Rounded.Insights, "Listening stats", { vm.openStats() })
                 IconBtn(Icons.Rounded.FavoriteBorder, "Favorites", { vm.openGroup(Kind.Playlist, "#fav") })
                 IconBtn(Icons.Rounded.Search, "Search", { vm.selectTab(Dest.Search) })
             }
@@ -77,22 +86,24 @@ fun HomeScreen(vm: AppViewModel, onRequestPermission: () -> Unit) {
                     )
                 }
             }
+            item { QuickTiles(vm) }
             item {
-                Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PrimaryButton("Shuffle all", Icons.Rounded.Shuffle, { vm.player.shuffleAll(songs) }, Modifier.weight(1f))
                     PrimaryButton("Play all", Icons.Rounded.PlayArrow, {
                         vm.player.play(vm.sortCache["songs"]?.out ?: songs, 0, false)
                     }, Modifier.weight(1f), filled = false)
                 }
             }
-            item {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip("Favorites", false, { vm.openGroup(Kind.Playlist, "#fav") }, Icons.Rounded.Favorite)
-                    Chip("Recent", false, { vm.openGroup(Kind.Playlist, "#recent") }, Icons.Rounded.History)
-                    Chip("Most played", false, { vm.openGroup(Kind.Playlist, "#top") }, Icons.Rounded.TrendingUp)
-                    Chip("New", false, { vm.openGroup(Kind.Playlist, "#new") }, Icons.Rounded.NewReleases)
+            if (vm.mixes.isNotEmpty()) {
+                item { SectionHeader("Made for you", action = "Refresh", onAction = { vm.refreshMixes(true); vm.toast("Mixes refreshed") }) }
+                item {
+                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(vm.mixes, key = { it.id }) { m -> MixCard(vm, m) }
+                    }
                 }
             }
+            if (vm.user.events.isNotEmpty()) item { ListeningCard(vm) }
             val recent = vm.groupFor(Kind.Playlist, "#recent")?.songs?.take(15).orEmpty()
             if (recent.isNotEmpty()) {
                 item { SectionHeader("Jump back in") }
@@ -140,13 +151,112 @@ fun HomeScreen(vm: AppViewModel, onRequestPermission: () -> Unit) {
 }
 
 @Composable
+private fun QuickTiles(vm: AppViewModel) {
+    val p = pal
+    class T(val title: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val art: Song?, val go: () -> Unit)
+    val fav = vm.groupFor(Kind.Playlist, "#fav")
+    val rec = vm.groupFor(Kind.Playlist, "#recent")
+    val top = vm.groupFor(Kind.Playlist, "#top")
+    val newest = remember(vm.songs) { vm.songs.maxByOrNull { it.addedSec } }
+    val tiles = ArrayList<T>()
+    tiles.add(T("Favorites", Icons.Rounded.Favorite, fav?.songs?.firstOrNull()) { vm.openGroup(Kind.Playlist, "#fav") })
+    tiles.add(T("Recently played", Icons.Rounded.History, rec?.songs?.firstOrNull()) { vm.openGroup(Kind.Playlist, "#recent") })
+    tiles.add(T("Most played", Icons.Rounded.TrendingUp, top?.songs?.firstOrNull()) { vm.openGroup(Kind.Playlist, "#top") })
+    tiles.add(T("Recently added", Icons.Rounded.NewReleases, newest) { vm.openGroup(Kind.Playlist, "#new") })
+    vm.mixes.take(4).forEach { m -> tiles.add(T(m.title, Icons.Rounded.AutoAwesome, m.songs.firstOrNull()) { vm.openGroup(Kind.Playlist, "#" + m.id) }) }
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        tiles.chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { t ->
+                    Row(
+                        Modifier.weight(1f).height(56.dp).clip(cardShape(0.5f)).background(p.raised).tappable(t.go),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(56.dp).background(p.surface), contentAlignment = Alignment.Center) {
+                            if (t.art != null) Art(t.art, Modifier.fillMaxSize(), px = 128, shape = androidx.compose.ui.graphics.RectangleShape)
+                            else Ic(t.icon, 22.dp, p.ink)
+                        }
+                        Txt(t.title, 13, Modifier.weight(1f).padding(horizontal = 10.dp), weight = FontWeight.SemiBold, lines = 2)
+                    }
+                }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MixCard(vm: AppViewModel, m: Mix) {
+    val dark = LocalIsDark.current
+    val c = tileColor(m.tone, dark)
+    val ink = inkOn(c)
+    Box(
+        Modifier.width(168.dp).height(196.dp).clip(cardShape(1f)).background(c)
+            .tappable({ vm.openGroup(Kind.Playlist, "#" + m.id) }, { vm.sheet = Sheet.GroupMenu(Group(Kind.Playlist, "#" + m.id, m.title, m.subtitle, m.songs, m.songs.firstOrNull(), m.songs.sumOf { it.durationMs }, 0, 0, true)) }),
+    ) {
+        Art(m.songs.firstOrNull(), Modifier.align(Alignment.BottomEnd).offset(x = 22.dp, y = 14.dp).size(110.dp).rotate(14f), px = 256, shape = RoundedCornerShape(14.dp))
+        Column(Modifier.padding(16.dp)) {
+            Txt(m.title.uppercase(), 22, color = ink, weight = FontWeight.Black, lines = 3, spacing = 0.2f)
+            Spacer(Modifier.height(4.dp))
+            Txt("${m.songs.size} songs", 12, color = ink.copy(alpha = 0.8f), weight = FontWeight.Medium)
+        }
+        IconBtn(
+            Icons.Rounded.PlayArrow, "Play ${m.title}", { vm.player.play(m.songs, 0, false) },
+            Modifier.align(Alignment.BottomStart).padding(12.dp), size = 44.dp, tint = pal.onAccent, bg = pal.accent, hap = Hap.Play,
+        )
+    }
+}
+
+@Composable
+private fun ListeningCard(vm: AppViewModel) {
+    val p = pal
+    val ev = vm.user.events
+    val split = vm.settings.splitArtists
+    val stats by produceState<Stats?>(null, ev.size, vm.songs.size) {
+        value = withContext(Dispatchers.Default) { Smart.stats(ev, vm.byKey, 7, split, System.currentTimeMillis()) }
+    }
+    val st = stats ?: return
+    Row(
+        Modifier.padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth().clip(cardShape()).background(p.surface)
+            .then(if (th.outlined) Modifier.border(1.dp, p.line, cardShape()) else Modifier)
+            .tappable({ vm.openStats() }).padding(18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Txt("THIS WEEK", 11, color = p.muted, weight = FontWeight.Bold, spacing = 1f)
+            Txt(fmtLong(st.last7.sum()), 24, head = true)
+            Txt(
+                "${st.plays} plays" + if (st.streak > 1) " · ${st.streak}-day streak" else "", 13, color = p.muted,
+            )
+        }
+        WeekBars(st.last7, Modifier.width(96.dp).height(52.dp))
+    }
+}
+
+@Composable
+fun WeekBars(values: LongArray, modifier: Modifier = Modifier) {
+    val p = pal
+    Canvas(modifier) {
+        val n = values.size
+        val top = (values.maxOrNull() ?: 0L).coerceAtLeast(1L).toFloat()
+        val slot = size.width / n
+        val bw = slot * 0.6f
+        for (i in 0 until n) {
+            val f = (values[i] / top).coerceAtLeast(0.06f)
+            val bh = size.height * f
+            drawRoundRect(if (i == n - 1) p.accent else p.muted.copy(alpha = 0.45f), Offset(i * slot + (slot - bw) / 2f, size.height - bh), Size(bw, bh), CornerRadius(bw / 2f))
+        }
+    }
+}
+
+@Composable
 private fun SongCards(vm: AppViewModel, list: List<Song>) {
     LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         itemsIndexed(list, key = { _, s -> s.key }) { i, s ->
             Column(Modifier.width(140.dp).tappable({ vm.tapSong(list, i) }, { vm.sheet = Sheet.SongMenu(s) }).padding(6.dp)) {
                 Art(s, Modifier.size(128.dp), px = 320, shape = artShape(true))
                 Spacer(Modifier.height(8.dp))
-                Txt(s.title, 14, weight = FontWeight.SemiBold, color = if (vm.player.currentKey == s.key) pal.accent else pal.on)
+                Txt(s.title, 14, weight = FontWeight.SemiBold, color = if (vm.player.currentKey == s.key) pal.ink else pal.on)
                 Txt(s.artist, 12, color = pal.muted)
             }
         }
@@ -174,17 +284,26 @@ fun LibraryScreen(vm: AppViewModel) {
         when (cur) {
             "songs" -> {
                 val state = scroll.list("lib_songs")
-                ScrollTopEffect(vm) { state.animateScrollToItem(0) }
+                ScrollTopEffect(vm) { state.smoothTop() }
                 val list = sortedSongs(vm, "songs", vm.songs, vm.settings.sortOf("songs"))
                 if (list.isEmpty()) EmptyState(Icons.Rounded.MusicOff, "No songs yet", "Go to Home to allow access or rescan.", Modifier.padding(top = 40.dp))
-                else SongList(vm, list, state, header = {
-                    item { PlayShuffleHeader(vm, list, "${"%,d".format(list.size)} songs", { vm.sheet = Sheet.Sort("songs", true) }) }
-                })
+                else {
+                    val labelFn: ((Song) -> String)? = when (vm.settings.sortOf("songs").key) {
+                        "Title" -> { s: Song -> letterOf(s.title) }
+                        "Artist" -> { s: Song -> letterOf(s.artist) }
+                        "Album" -> { s: Song -> letterOf(s.album) }
+                        "Year" -> { s: Song -> if (s.year > 0) s.year.toString() else "–" }
+                        else -> null
+                    }
+                    SongList(vm, list, state, headerCount = 1, label = labelFn, header = {
+                        item { PlayShuffleHeader(vm, list, "${"%,d".format(list.size)} songs", { vm.sheet = Sheet.Sort("songs", true) }) }
+                    })
+                }
             }
             "albums" -> {
                 val gs = rememberGroups(vm, vm.lib.albums, "albums")
                 val state = scroll.grid("lib_albums")
-                ScrollTopEffect(vm) { state.animateScrollToItem(0) }
+                ScrollTopEffect(vm) { state.smoothTop() }
                 AlbumGrid(vm, gs, state) { Txt("${gs.size} albums", 13, color = pal.muted, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) }
             }
             "artists" -> GroupList(vm, rememberGroups(vm, vm.lib.artists, "artists"), "lib_artists", round = true)
@@ -192,12 +311,21 @@ fun LibraryScreen(vm: AppViewModel) {
             "folders" -> GroupList(vm, rememberGroups(vm, vm.lib.folders, "folders"), "lib_folders", icon = Icons.Rounded.Folder)
             "playlists" -> {
                 val state = scroll.list("lib_playlists")
-                ScrollTopEffect(vm) { state.animateScrollToItem(0) }
+                ScrollTopEffect(vm) { state.smoothTop() }
                 val sys = vm.virtualPlaylists()
                 val mine = vm.userPlaylists()
                 LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = LocalDock.current + 16.dp)) {
-                    items(sys, key = { it.key }) { g ->
-                        GroupRow(vm, g, icon = when (g.key) { "#fav" -> Icons.Rounded.Favorite; "#recent" -> Icons.Rounded.History; "#top" -> Icons.Rounded.TrendingUp; else -> Icons.Rounded.NewReleases })
+                    items(sys, key = { it.key }) { g -> GroupRow(vm, g, icon = groupIcon(g.kind, g.key)) }
+                    if (vm.mixes.isNotEmpty()) {
+                        item { SectionHeader("Made for you") }
+                        items(vm.mixes, key = { "m" + it.id }) { m ->
+                            vm.groupFor(Kind.Playlist, "#" + m.id)?.let { g -> GroupRow(vm, g, icon = Icons.Rounded.AutoAwesome) }
+                        }
+                    }
+                    val untagged = vm.groupFor(Kind.Playlist, "#untagged")
+                    if (untagged != null && untagged.songs.isNotEmpty()) {
+                        item { SectionHeader("Housekeeping") }
+                        item { GroupRow(vm, untagged, icon = Icons.Rounded.Sell) }
                     }
                     item { SectionHeader("Your playlists", action = "New", onAction = { vm.sheet = Sheet.NewPlaylist() }) }
                     if (mine.isEmpty()) item { Txt("No playlists yet. Long-press any song and choose “Add to playlist”.", 13, color = pal.muted, lines = 3, modifier = Modifier.padding(horizontal = 20.dp)) }
@@ -218,7 +346,7 @@ private fun rememberGroups(vm: AppViewModel, base: List<Group>, scope: String): 
 @Composable
 private fun GroupList(vm: AppViewModel, groups: List<Group>, id: String, round: Boolean = false, icon: androidx.compose.ui.graphics.vector.ImageVector? = null) {
     val state = LocalScroll.current.list(id)
-    ScrollTopEffect(vm) { state.animateScrollToItem(0) }
+    ScrollTopEffect(vm) { state.smoothTop() }
     LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = LocalDock.current + 16.dp)) {
         item { Txt("${groups.size} items", 13, color = pal.muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) }
         items(groups, key = { it.key }, contentType = { "group" }) { g -> GroupRow(vm, g, round, icon) }
@@ -239,42 +367,67 @@ fun DetailScreen(vm: AppViewModel, route: Route.Detail) {
         return
     }
     val spec = vm.settings.sortOf("detail")
-    val list = sortedSongs(vm, "detail", g.songs, spec)
+    val sorted = sortedSongs(vm, "detail", g.songs, spec)
     val userPlaylist = route.kind == Kind.Playlist && !g.system
-    val albumsOfArtist = if (route.kind == Kind.Artist) remember(vm.lib, g.key) {
+    val isArtist = route.kind == Kind.Artist
+    val popular = isArtist && spec.key == "Default"
+    val list = if (popular) remember(sorted, vm.user.plays) { sorted.sortedByDescending { vm.user.plays[it.key] ?: 0 } } else sorted
+    val albumsOfArtist = if (isArtist) remember(vm.lib, g.key) {
         vm.lib.albums.filter { a -> a.songs.any { s -> s.artists(vm.settings.splitArtists).contains(g.key) } }
     } else emptyList()
+    val totalPlays = if (isArtist) g.songs.sumOf { vm.user.plays[it.key] ?: 0 } else 0
 
-    SongList(vm, list, state, playlist = if (userPlaylist) g.key else null, header = {
+    SongList(vm, list, state, playlist = if (userPlaylist) g.key else null, numbered = popular, header = {
         item {
-            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(bottom = 4.dp)) {
-                Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconBtn(Icons.Rounded.ArrowBack, "Back", { vm.pop() })
-                    Spacer(Modifier.weight(1f))
-                    IconBtn(Icons.Rounded.MoreVert, "More", { vm.sheet = Sheet.GroupMenu(g) })
-                }
-                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (route.kind == Kind.Genre || route.kind == Kind.Folder || (g.system) || userPlaylist) {
-                        Box(Modifier.size(120.dp).clip(artShape(true)).background(p.raised), contentAlignment = Alignment.Center) {
-                            if (g.art != null && !g.system) Art(g.art, Modifier.fillMaxSize(), px = 400, shape = artShape(true))
-                            else Ic(when (route.key) { "#fav" -> Icons.Rounded.Favorite; "#recent" -> Icons.Rounded.History; "#top" -> Icons.Rounded.TrendingUp; "#new" -> Icons.Rounded.NewReleases
-                                else -> if (route.kind == Kind.Folder) Icons.Rounded.Folder else Icons.Rounded.QueueMusic }, 44.dp, p.accent)
-                        }
-                    } else {
-                        Art(g.art, Modifier.size(if (route.kind == Kind.Artist) 130.dp else 190.dp), px = 640,
-                            shape = if (route.kind == Kind.Artist) CircleShape else artShape(true))
+            if (isArtist) {
+                Box(Modifier.fillMaxWidth().height(300.dp)) {
+                    Art(g.art, Modifier.fillMaxSize(), px = 640, shape = androidx.compose.ui.graphics.RectangleShape)
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, p.bg))))
+                    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconBtn(Icons.Rounded.ArrowBack, "Back", { vm.pop() }, tint = Color.White, bg = Color.Black.copy(alpha = 0.35f))
+                        Spacer(Modifier.weight(1f))
+                        IconBtn(Icons.Rounded.MoreVert, "More", { vm.sheet = Sheet.GroupMenu(g) }, tint = Color.White, bg = Color.Black.copy(alpha = 0.35f))
                     }
-                    Spacer(Modifier.height(14.dp))
-                    Txt(g.title, 26, head = true, lines = 2, align = TextAlign.Center)
-                    val year = g.songs.maxOfOrNull { it.year } ?: 0
-                    val sub = listOfNotNull(
-                        g.subtitle.takeIf { it.isNotBlank() && route.kind == Kind.Album },
-                        year.takeIf { it > 0 && route.kind == Kind.Album }?.toString(),
-                        "${g.songs.size} songs", fmtLong(g.totalMs),
-                    ).joinToString(" · ")
-                    Txt(sub, 13, color = p.muted, lines = 2, align = TextAlign.Center)
+                    Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 20.dp, vertical = 12.dp)) {
+                        Txt(g.title, 36, head = true, lines = 2)
+                        Txt(
+                            "${g.songs.size} songs" + if (totalPlays > 0) " · $totalPlays plays" else "", 13, color = p.muted,
+                        )
+                    }
                 }
-                PlayShuffleHeader(vm, list, "", { vm.sheet = Sheet.Sort("detail", true) })
+                PlayShuffleHeader(vm, list, if (popular) "Popular" else "", { vm.sheet = Sheet.Sort("detail", true) })
+            } else {
+                Column(Modifier.fillMaxWidth().statusBarsPadding().padding(bottom = 4.dp)) {
+                    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconBtn(Icons.Rounded.ArrowBack, "Back", { vm.pop() })
+                        Spacer(Modifier.weight(1f))
+                        IconBtn(Icons.Rounded.MoreVert, "More", { vm.sheet = Sheet.GroupMenu(g) })
+                    }
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (route.kind == Kind.Genre || route.kind == Kind.Folder || g.system || userPlaylist) {
+                            val mixTone = vm.mixes.firstOrNull { "#" + it.id == route.key }?.tone
+                            val tile = if (mixTone != null) tileColor(mixTone, LocalIsDark.current) else p.raised
+                            Box(Modifier.size(120.dp).clip(artShape(true)).background(tile), contentAlignment = Alignment.Center) {
+                                if (g.art != null && !g.system) Art(g.art, Modifier.fillMaxSize(), px = 400, shape = artShape(true))
+                                else Ic(groupIcon(route.kind, route.key), 44.dp, if (mixTone != null) inkOn(tile) else p.ink)
+                            }
+                        } else {
+                            Art(g.art, Modifier.size(190.dp), px = 640, shape = artShape(true))
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Txt(g.title, 26, head = true, lines = 2, align = TextAlign.Center)
+                        val year = g.songs.maxOfOrNull { it.year } ?: 0
+                        val sub = listOfNotNull(
+                            g.subtitle.takeIf { it.isNotBlank() && route.kind == Kind.Album },
+                            year.takeIf { it > 0 && route.kind == Kind.Album }?.toString(),
+                            "${g.songs.size} songs", fmtLong(g.totalMs),
+                        ).joinToString(" · ")
+                        Txt(sub, 13, color = p.muted, lines = 2, align = TextAlign.Center)
+                        if (g.system && g.subtitle.isNotBlank() && route.key.startsWith("#mix:"))
+                            Txt(g.subtitle, 13, color = p.muted, lines = 2, align = TextAlign.Center)
+                    }
+                    PlayShuffleHeader(vm, list, "", { vm.sheet = Sheet.Sort("detail", true) })
+                }
             }
         }
         if (albumsOfArtist.size > 1) {
@@ -284,7 +437,7 @@ fun DetailScreen(vm: AppViewModel, route: Route.Detail) {
                     LazyRow(contentPadding = PaddingValues(horizontal = 14.dp)) {
                         items(albumsOfArtist, key = { it.key }) { a -> AlbumCard(vm, a, Modifier.width(150.dp)) }
                     }
-                    SectionHeader("Songs")
+                    SectionHeader(if (popular) "Popular" else "Songs")
                 }
             }
         }
@@ -300,7 +453,7 @@ fun DetailScreen(vm: AppViewModel, route: Route.Detail) {
 fun SearchScreen(vm: AppViewModel) {
     val p = pal
     val state = LocalScroll.current.list("search")
-    ScrollTopEffect(vm) { state.animateScrollToItem(0) }
+    ScrollTopEffect(vm) { state.smoothTop() }
     val q = vm.query
     val songs = vm.songs
     val results by produceState(emptyList<Song>() to emptyList<Group>(), q, songs, vm.lib) {
@@ -331,7 +484,7 @@ fun SearchScreen(vm: AppViewModel) {
                         BasicTextField(
                             q, { vm.query = it }, Modifier.fillMaxWidth(), singleLine = true,
                             textStyle = TextStyle(color = p.on, fontSize = 16.sp, fontFamily = th.font),
-                            cursorBrush = SolidColor(p.accent),
+                            cursorBrush = SolidColor(p.ink),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         )
                         if (q.isEmpty()) Txt("Songs, artists, albums, genres", 16, color = p.muted)
@@ -341,14 +494,21 @@ fun SearchScreen(vm: AppViewModel) {
             }
         }
         if (q.isBlank()) {
-            item {
-                Column(Modifier.padding(vertical = 8.dp)) {
-                    SectionHeader("Browse genres")
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        vm.lib.genres.sortedByDescending { it.songs.size }.take(12).forEach { g ->
-                            Chip(g.title, false, { vm.openGroup(Kind.Genre, g.key) })
-                        }
-                    }
+            item { SectionHeader("Browse all") }
+            class Tl(val title: String, val count: String, val art: Song?, val go: () -> Unit)
+            val tiles = ArrayList<Tl>()
+            tiles.add(Tl("Albums", "${vm.lib.albums.size}", vm.lib.albums.firstOrNull()?.art) { vm.libTab = "albums"; vm.selectTab(Dest.Library) })
+            tiles.add(Tl("Artists", "${vm.lib.artists.size}", vm.lib.artists.firstOrNull()?.art) { vm.libTab = "artists"; vm.selectTab(Dest.Library) })
+            tiles.add(Tl("Genres", "${vm.lib.genres.size}", vm.lib.genres.firstOrNull()?.art) { vm.libTab = "genres"; vm.selectTab(Dest.Library) })
+            tiles.add(Tl("Folders", "${vm.lib.folders.size}", vm.lib.folders.firstOrNull()?.art) { vm.libTab = "folders"; vm.selectTab(Dest.Library) })
+            vm.lib.genres.sortedByDescending { it.songs.size }.take(10).forEach { g ->
+                tiles.add(Tl(g.title, "${g.songs.size} songs", g.art) { vm.openGroup(Kind.Genre, g.key) })
+            }
+            val rows = tiles.chunked(2)
+            items(rows.size, key = { "tile$it" }) { i ->
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rows[i].forEachIndexed { j, t -> BrowseTile(t.title, t.count, i * 2 + j, t.art, t.go, Modifier.weight(1f)) }
+                    if (rows[i].size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         } else {
